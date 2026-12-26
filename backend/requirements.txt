@@ -1,0 +1,8 @@
+mcp>=2,<3
+fastapi
+uvicorn
+sqlalchemy>=2
+psycopg[binary]
+pytest
+httpx
+tzdata
