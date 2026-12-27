@@ -8,6 +8,7 @@ export interface ParsedOrder {
   minSpice: number | null
   maxSpice: number | null
   vegOnly: boolean
+  nonvegOnly: boolean
   jainOnly: boolean
   excludedAllergens: Allergen[]
   isQuantityEdit: boolean
@@ -25,7 +26,22 @@ const allergenMatchers: [RegExp, Allergen][] = [
 ]
 
 const numberWords: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, ten: 10 }
+const lexicon: Record<string, string> = {
+  'non-veg': 'nonveg',
+  'non veg': 'nonveg',
+  mansahari: 'nonveg',
+  maansahari: 'nonveg',
+  shakahari: 'veg',
+  teekha: 'spicy',
+  tikha: 'spicy',
+  sasta: 'under',
+}
+const lexiconPattern = new RegExp(
+  `\\b(?:${Object.keys(lexicon).sort((a, b) => b.length - a.length).join('|')})\\b`,
+  'g',
+)
 const hinglishFillers = [
+  'find', 'give', 'item', 'items', 'budget',
   'kuch', 'mujhe', 'chahiye', 'chahie', 'yaar', 'bhai', 'zara', 'thoda',
   'ka', 'ki', 'ke', 'mein', 'me', 'se', 'pe', 'par', 'wala', 'wali', 'wale',
 ]
@@ -33,7 +49,7 @@ const stopWords = new Set([
   'a', 'an', 'the', 'i', 'am', 'im', "i'm", 'm', 'me', 'my', 'please', 'order', 'add', 'get', 'give',
   'want', 'like', 'would', 'could', 'can', 'you', 'find', 'show', 'recommend', 'suggest',
   'something', 'anything', 'any', 'surprise', 'nice', 'that', 'food', 'meal', 'dish', 'option',
-  'options', 'choice', 'choices', 'menu', 'veg',
+  'options', 'choice', 'choices', 'menu', 'veg', 'dishes',
   'vegetarian', 'vegan', 'nonveg', 'non', 'jain', 'eggetarian', 'spicy', 'spicier', 'spice',
   'heat', 'hot', 'mild', 'light', 'less',
   'more', 'dinner', 'lunch', 'breakfast', 'for', 'to', 'with', 'in', 'and', 'no', 'without',
@@ -62,11 +78,8 @@ export function normalizeHinglish(text: string): string {
     [/\bbina\s+(?:pyaaz|pyaz|onion|lahsun|lehsun|lassan|garlic)(?:\s+(?:aur|and|or)\s+(?:pyaaz|pyaz|onion|lahsun|lehsun|lassan|garlic))?\b/g, 'jain'],
     [/\bbina\s+(?:ande|anda)\s+ka\b/g, 'veg egg-free'],
     [/\bshudh\s+shakahari\b/g, 'veg'],
-    [/\bshakahari\b/g, 'veg'],
-    [/\b(?:mansahari|maansahari)\b/g, 'nonveg'],
     [/\bkam\s+(?:spicy|teekha|tikha)\b/g, 'mild'],
     [/\bkuch\s+spicy\b/g, 'spicy'],
-    [/\b(?:teekha|tikha)\b/g, 'spicy'],
     [/\b(\d[\d,]*)\s+(?:rupees?\s+)?ke\s+andar\b/g, 'under $1'],
     [/\b(\d[\d,]*)\s+(?:rupees?\s+)?se\s+kam\b/g, 'under $1'],
     [/\b(\d+)\s*(?:minutes?|mins?|min)\s+(?:mein|me)\b/g, 'within $1 minutes'],
@@ -76,6 +89,7 @@ export function normalizeHinglish(text: string): string {
   for (const [pattern, replacement] of phrases) {
     normalized = normalized.replace(pattern, replacement)
   }
+  normalized = normalized.replace(lexiconPattern, (word) => lexicon[word])
   const hinglishNumbers: Record<string, number> = { ek: 1, do: 2, teen: 3 }
   normalized = normalized.replace(
     /\b(?:mujhe|mere liye)\s+(ek|do|teen)\b/g,
@@ -126,6 +140,7 @@ export function parseOrder(text: string, profile: Profile): ParsedOrder {
   const quantity = quantityFrom(lower)
   const lessSpicy = /\b(?:less spicy|mild|not too spicy)\b/i.test(lower)
   const explicitVegetarian = /\b(?:vegetarian|vegan|veg)\b/i.test(lower)
+  const explicitNonvegetarian = /\bnonveg\b/i.test(lower)
   const jainOnly = /\bjain\b/i.test(lower)
   const relaxesTime = /\b(?:no|without)\s+(?:(?:delivery|arrival)\s+)?(?:time|minutes?|mins?)\s+(?:limit|requirement|restriction|constraint|preference)\b|\b(?:remove|drop|ignore|relax)\b[\w\s'-]{0,24}\b(?:delivery time|arrival time|eta|time limit|time requirement|\d+\s*-?\s*minutes?)\b|\b(?:delivery time|arrival time|eta|time limit|time requirement)\b[\w\s'-]{0,32}\b(?:doesn't matter|does not matter|do not matter|not important|no preference|no limit|any time|remove|drop|ignore|relax)\b|\bany\s+(?:delivery time|arrival time|eta|time)\b/i.test(lower)
   const relaxesSpice = /\b(?:remove|drop|ignore|relax)\b[\w\s'-]{0,24}\b(?:spice level|spicy|spice|heat)\b|\b(?:spice level|spicy|spice|heat)\b[\w\s'-]{0,32}\b(?:doesn't matter|does not matter|do not matter|not important|no preference|no requirement|no restriction|no limit|remove|drop|ignore|relax)\b|\b(?:no|without)\s+(?:a\s+)?(?:spice|heat)\s+(?:level|limit|requirement|restriction|preference|constraint)\b|\bany\s+(?:spice level|spice|heat)\b/i.test(lower)
@@ -159,11 +174,24 @@ export function parseOrder(text: string, profile: Profile): ParsedOrder {
     minSpice: !relaxesSpice && !lessSpicy && /\bspicy|spicier|hot\b/i.test(lower) ? 4 : null,
     maxSpice: !relaxesSpice && lessSpicy ? 2 : null,
     vegOnly: explicitVegetarian || jainOnly || profile.diet === 'veg' || profile.diet === 'jain',
+    nonvegOnly: explicitNonvegetarian,
     jainOnly,
     excludedAllergens: allergensFrom(lower, profile),
     isQuantityEdit: /\b(?:make it|change it to|set it to)\s+(?:\d+|one|two|three|four|five|ten)\b/i.test(lower),
     isSwap: /\b(?:swap|replace|instead)\b/i.test(lower),
   }
+}
+
+export function hasDietOrAllergenConflict(
+  allergens: string[],
+  vegType: string,
+  constraints: ParsedOrder,
+  jainFriendly = false,
+): boolean {
+  return constraints.excludedAllergens.some((allergen) => allergens.includes(allergen))
+    || (constraints.vegOnly && vegType !== 'veg')
+    || (constraints.nonvegOnly && vegType !== 'nonveg')
+    || (constraints.jainOnly && !jainFriendly)
 }
 
 export function matchesOrderConstraints(
@@ -173,9 +201,7 @@ export function matchesOrderConstraints(
   constraints: ParsedOrder,
   jainFriendly = false,
 ): boolean {
-  return !constraints.excludedAllergens.some((allergen) => allergens.includes(allergen))
-    && (!constraints.vegOnly || vegType === 'veg')
-    && (!constraints.jainOnly || jainFriendly)
+  return !hasDietOrAllergenConflict(allergens, vegType, constraints, jainFriendly)
     && (constraints.minSpice === null || spiceLevel >= constraints.minSpice)
     && (constraints.maxSpice === null || spiceLevel <= constraints.maxSpice)
 }

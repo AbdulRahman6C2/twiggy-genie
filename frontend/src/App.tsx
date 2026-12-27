@@ -5,7 +5,7 @@ import ChatPanel from './components/ChatPanel'
 import OrderPanel from './components/OrderPanel'
 import ProfilePanel from './components/ProfilePanel'
 import ToolTracePanel from './components/ToolTracePanel'
-import { isNo, isPreviewRequest, isQuantityEdit, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, normalizeHinglish, parseOrder, targetQuantity } from './lib/agent'
+import { hasDietOrAllergenConflict, isNo, isPreviewRequest, isQuantityEdit, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, normalizeHinglish, parseOrder, targetQuantity } from './lib/agent'
 import { apiRequest, callMcp, configuredApiUrl } from './lib/api'
 import type {
   Cart,
@@ -343,14 +343,11 @@ function App() {
     if (parsed.maxSpice !== null) args.max_spice = parsed.maxSpice
 
     const result = await runTool<{ restaurants: Restaurant[] }>('search_restaurants', args)
-    const candidates = result.restaurants.flatMap((restaurant) =>
+    const flattenDishes = (restaurants: Restaurant[]) => restaurants.flatMap((restaurant) =>
       (restaurant.dishes ?? []).map((dish) => ({ restaurant, dish })))
+    const candidates = flattenDishes(result.restaurants)
       .filter(({ dish }) => matchesOrderConstraints(
-        dish.allergens,
-        dish.veg_type,
-        dish.spice_level,
-        parsed,
-        dish.jain_friendly,
+        dish.allergens, dish.veg_type, dish.spice_level, parsed, dish.jain_friendly,
       ))
       .filter(({ restaurant, dish }) => matchesDishQuery(dish.name, restaurant.cuisine, parsed.query))
       .filter(({ dish }) => budget === null || dish.price * parsed.quantity <= budget)
@@ -359,7 +356,27 @@ function App() {
 
     if (!candidates.length) {
       setPendingQuestion({ original: request })
-      await streamReply('I couldn’t find an option that satisfies all of those constraints. I won’t relax your diet or allergen restrictions. Would you like to adjust the budget or delivery time?')
+      const queryMatches = flattenDishes(result.restaurants)
+        .filter(({ dish, restaurant }) => matchesDishQuery(dish.name, restaurant.cuisine, parsed.query))
+      const fallbackResult = parsed.query
+        ? await runTool<{ restaurants: Restaurant[] }>('search_restaurants', { ...args, query: '' })
+        : result
+      const fallbackDishes = flattenDishes(fallbackResult.restaurants)
+      const fallbackSafeOptions = fallbackDishes.filter(({ dish }) =>
+        matchesOrderConstraints(dish.allergens, dish.veg_type, dish.spice_level, parsed, dish.jain_friendly)
+        && (budget === null || dish.price * parsed.quantity <= budget))
+      const hasExplicitConflict = queryMatches.some(({ dish }) =>
+        hasDietOrAllergenConflict(dish.allergens, dish.veg_type, parsed, dish.jain_friendly))
+        || fallbackDishes.some(({ dish }) =>
+          hasDietOrAllergenConflict(dish.allergens, dish.veg_type, parsed, dish.jain_friendly))
+
+      if (hasExplicitConflict) {
+        await streamReply('The available matches conflict with your diet or allergen restrictions, so I did not add anything. You can change the dish or constraints and try again.')
+      } else if (parsed.query && fallbackSafeOptions.length) {
+        await streamReply(`I couldn't find a safe match for “${parsed.query}”. Other dishes fit your current filters; try a broader dish name or ask me to show options.`)
+      } else {
+        await streamReply('I couldn’t find an option that satisfies all of those constraints. I won’t relax your diet or allergen restrictions. Would you like to adjust the budget or delivery time?')
+      }
       return
     }
     if (browseOnly) {

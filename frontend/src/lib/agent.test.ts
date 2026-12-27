@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNo, isPreviewRequest, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, normalizeHinglish, parseOrder } from './agent'
+import { hasDietOrAllergenConflict, isNo, isPreviewRequest, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, normalizeHinglish, parseOrder } from './agent'
 import type { Cart, Profile } from './types'
 
 const profile: Profile = {
@@ -156,6 +156,9 @@ describe('order request parsing', () => {
         excludedAllergens: ['peanut'],
       })
     }
+    const noPeanuts = parseOrder('bina moongphali', profile)
+    expect(hasDietOrAllergenConflict(['peanut'], 'veg', noPeanuts)).toBe(true)
+    expect(hasDietOrAllergenConflict([], 'veg', noPeanuts)).toBe(false)
   })
 
   it('parses Hinglish budget and delivery-time limits', () => {
@@ -212,5 +215,39 @@ describe('order request parsing', () => {
     expect(normalizeHinglish('mera order kahan hai')).toBe('track order')
     expect(normalizeHinglish('order status kya hai')).toBe('track order')
     expect(isNo('nahi')).toBe(true)
+  })
+
+  it('turns diet and budget phrases into structured filters with an empty dish query', () => {
+    const nonvegProfile = { ...profile, diet: 'nonveg' as const, budget: 450 }
+    const parsed = parseOrder('find a non-veg item under my budget', nonvegProfile)
+    expect(parsed).toMatchObject({
+      query: '',
+      maxPrice: 450,
+      vegOnly: false,
+      nonvegOnly: true,
+    })
+    expect(matchesOrderConstraints([], 'nonveg', 2, parsed)).toBe(true)
+    expect(matchesOrderConstraints([], 'veg', 2, parsed)).toBe(false)
+    expect(hasDietOrAllergenConflict([], 'veg', parsed)).toBe(true)
+    const profileConflict = parseOrder('find non-veg items under my budget', profile)
+    expect(profileConflict).toMatchObject({ vegOnly: true, nonvegOnly: true })
+    expect(matchesOrderConstraints([], 'veg', 2, profileConflict)).toBe(false)
+
+    expect(parseOrder('find mansahari food sasta', nonvegProfile)).toMatchObject({
+      query: '',
+      maxPrice: 450,
+      nonvegOnly: true,
+    })
+    expect(parseOrder('find a non veg item under my budget', nonvegProfile)).toMatchObject({
+      query: '',
+      maxPrice: 450,
+      nonvegOnly: true,
+    })
+    expect(parseOrder('find shakahari dishes under my budget', nonvegProfile)).toMatchObject({
+      query: '',
+      maxPrice: 450,
+      vegOnly: true,
+      nonvegOnly: false,
+    })
   })
 })
