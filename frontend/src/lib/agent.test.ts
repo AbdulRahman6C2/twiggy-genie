@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPreviewRequest, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, parseOrder } from './agent'
+import { isNo, isPreviewRequest, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, normalizeHinglish, parseOrder } from './agent'
 import type { Cart, Profile } from './types'
 
 const profile: Profile = {
@@ -114,5 +114,103 @@ describe('order request parsing', () => {
     expect(isPreviewRequest('Could you view my cart preview?')).toBe(true)
     expect(isPreviewRequest('Refresh preview please')).toBe(true)
     expect(isPreviewRequest('Show me dosa options')).toBe(false)
+  })
+
+  it('normalizes spicy and mild Hinglish spelling variants', () => {
+    for (const phrase of ['teekha', 'tikha', 'kuch spicy']) {
+      expect(parseOrder(`mujhe ${phrase} paneer chahiye`, profile)).toMatchObject({
+        query: 'paneer',
+        minSpice: 4,
+      })
+    }
+    for (const phrase of ['kam spicy', 'kam teekha']) {
+      expect(parseOrder(`${phrase} paneer`, profile)).toMatchObject({
+        query: 'paneer',
+        maxSpice: 2,
+      })
+    }
+  })
+
+  it('preserves veg, egg-free, nonveg, and Jain constraints', () => {
+    expect(parseOrder('shudh shakahari', profile).vegOnly).toBe(true)
+    expect(parseOrder('shakahari', profile).vegOnly).toBe(true)
+    expect(parseOrder('mansahari', { ...profile, diet: 'nonveg' }).vegOnly).toBe(false)
+    expect(parseOrder('bina ande ka paneer', profile)).toMatchObject({
+      query: 'paneer',
+      vegOnly: true,
+      excludedAllergens: ['egg'],
+    })
+
+    for (const phrase of ['bina pyaaz', 'bina pyaz', 'bina lahsun', 'bina lehsun', 'bina lassan']) {
+      const parsed = parseOrder(`${phrase} paneer dosa`, { ...profile, diet: 'nonveg' })
+      expect(parsed).toMatchObject({ query: 'paneer dosa', vegOnly: true, jainOnly: true })
+      expect(matchesOrderConstraints([], 'veg', 2, parsed, false)).toBe(false)
+      expect(matchesOrderConstraints([], 'veg', 2, parsed, true)).toBe(true)
+    }
+  })
+
+  it('normalizes peanut exclusions from Hindi spelling variants', () => {
+    for (const phrase of ['bina moongphali', 'bina mungfali', 'no moongphali']) {
+      expect(parseOrder(`${phrase} dosa`, profile)).toMatchObject({
+        query: 'dosa',
+        excludedAllergens: ['peanut'],
+      })
+    }
+  })
+
+  it('parses Hinglish budget and delivery-time limits', () => {
+    expect(parseOrder('paneer 300 ke andar', profile).maxPrice).toBe(300)
+    expect(parseOrder('paneer 300 se kam', profile).maxPrice).toBe(300)
+    expect(parseOrder('paneer under 300', profile).maxPrice).toBe(300)
+    expect(parseOrder('paneer jaldi', profile).maxMinutes).toBe(30)
+    expect(parseOrder('paneer 30 min mein', profile).maxMinutes).toBe(30)
+    expect(parseOrder('paneer 30 mins me', profile).maxMinutes).toBe(30)
+  })
+
+  it('parses Hinglish quantities and removes filler words from dish queries', () => {
+    expect(parseOrder('mujhe ek paneer dosa chahiye yaar', profile)).toMatchObject({
+      quantity: 1,
+      query: 'paneer dosa',
+    })
+    expect(parseOrder('do paneer dosa zara', profile)).toMatchObject({
+      quantity: 2,
+      query: 'paneer dosa',
+    })
+    expect(parseOrder('teen idli thoda', profile)).toMatchObject({
+      quantity: 3,
+      query: 'idli',
+    })
+    expect(normalizeHinglish('mujhe paneer chahie yaar bhai zara thoda ka ki ke mein me se pe par wala wali wale')).toBe('paneer')
+  })
+
+  it('normalizes add, remove, show, cart, and preview actions', () => {
+    expect(normalizeHinglish('add karo paneer')).toBe('add paneer')
+    expect(parseOrder('add karo paneer', profile).query).toBe('paneer')
+    expect(normalizeHinglish('paneer daal do')).toBe('paneer add')
+    expect(normalizeHinglish('hatao paneer')).toBe('remove paneer')
+    expect(normalizeHinglish('paneer nikal do')).toBe('paneer remove')
+    expect(normalizeHinglish('dosa dikhao')).toBe('dosa show')
+    expect(normalizeHinglish('dosa dikha do')).toBe('dosa show')
+    expect(normalizeHinglish('dosa batao')).toBe('dosa show')
+    expect(normalizeHinglish('cart dikhao')).toBe('view cart')
+    expect(normalizeHinglish('preview dikhao')).toBe('show order preview')
+    expect(isPreviewRequest('preview dikhao')).toBe(true)
+  })
+
+  it('normalizes confirmations without weakening the preview confirmation gate', () => {
+    for (const phrase of ['haan order kardo', 'haan order kar do', 'haan order krdo', 'confirm karo']) {
+      const normalized = normalizeHinglish(phrase)
+      expect(normalized).toBe('confirm order')
+      expect(isYes(normalized)).toBe(true)
+    }
+    expect(isYes('confirm order')).toBe(true)
+  })
+
+  it('normalizes cancellation and order tracking requests', () => {
+    expect(normalizeHinglish('cancel kardo')).toBe('cancel order')
+    expect(normalizeHinglish('cancel kar do')).toBe('cancel order')
+    expect(normalizeHinglish('mera order kahan hai')).toBe('track order')
+    expect(normalizeHinglish('order status kya hai')).toBe('track order')
+    expect(isNo('nahi')).toBe(true)
   })
 })

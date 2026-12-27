@@ -8,6 +8,7 @@ export interface ParsedOrder {
   minSpice: number | null
   maxSpice: number | null
   vegOnly: boolean
+  jainOnly: boolean
   excludedAllergens: Allergen[]
   isQuantityEdit: boolean
   isSwap: boolean
@@ -24,8 +25,12 @@ const allergenMatchers: [RegExp, Allergen][] = [
 ]
 
 const numberWords: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, ten: 10 }
+const hinglishFillers = [
+  'kuch', 'mujhe', 'chahiye', 'chahie', 'yaar', 'bhai', 'zara', 'thoda',
+  'ka', 'ki', 'ke', 'mein', 'me', 'se', 'pe', 'par', 'wala', 'wali', 'wale',
+]
 const stopWords = new Set([
-  'a', 'an', 'the', 'i', 'am', 'im', "i'm", 'm', 'me', 'my', 'please', 'order', 'get', 'give',
+  'a', 'an', 'the', 'i', 'am', 'im', "i'm", 'm', 'me', 'my', 'please', 'order', 'add', 'get', 'give',
   'want', 'like', 'would', 'could', 'can', 'you', 'find', 'show', 'recommend', 'suggest',
   'something', 'anything', 'any', 'surprise', 'nice', 'that', 'food', 'meal', 'dish', 'option',
   'options', 'choice', 'choices', 'menu', 'veg',
@@ -37,11 +42,58 @@ const stopWords = new Set([
   'servings', 'bengaluru', 'mumbai', 'delhi', 'hyderabad', 'chennai', 'pune', 'delivery',
   'time', 'level', 'do', 'not', 'matter', "doesn't", 'doesnt', "don't", 'remove', 'drop',
   'ignore', 'relax', 'keep', 'diet', 'requirement', 'requirements', 'restriction', 'restrictions',
+  ...hinglishFillers,
 ])
 
+export function normalizeHinglish(text: string): string {
+  let normalized = text.toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, ' ').trim()
+  const phrases: [RegExp, string][] = [
+    [/\b(?:mera order kahan hai|order status kya hai)\b/g, 'track order'],
+    [/\b(?:haan\s+)?order\s+(?:kar\s*do|krdo|confirm\s+karo)\b/g, 'confirm order'],
+    [/\bconfirm\s+karo\b/g, 'confirm order'],
+    [/\bcancel(?:\s+order)?\s+(?:kar\s*do|krdo)\b/g, 'cancel order'],
+    [/\bpreview\s+(?:dikhao|dikha\s+do)\b/g, 'show order preview'],
+    [/\bcart\s+(?:dikhao|dikha\s+do)\b/g, 'view cart'],
+    [/\b(?:dikhao|dikha\s+do|batao)\b/g, 'show'],
+    [/\badd\s+karo\b/g, 'add'],
+    [/\bdaal\s+do\b/g, 'add'],
+    [/\b(?:hatao|nikal\s+do)\b/g, 'remove'],
+    [/\b(?:bina|no)\s+(?:moongphali|mungfali|mungphali|moongfali)\b/g, 'peanut-free'],
+    [/\bbina\s+(?:pyaaz|pyaz|onion|lahsun|lehsun|lassan|garlic)(?:\s+(?:aur|and|or)\s+(?:pyaaz|pyaz|onion|lahsun|lehsun|lassan|garlic))?\b/g, 'jain'],
+    [/\bbina\s+(?:ande|anda)\s+ka\b/g, 'veg egg-free'],
+    [/\bshudh\s+shakahari\b/g, 'veg'],
+    [/\bshakahari\b/g, 'veg'],
+    [/\b(?:mansahari|maansahari)\b/g, 'nonveg'],
+    [/\bkam\s+(?:spicy|teekha|tikha)\b/g, 'mild'],
+    [/\bkuch\s+spicy\b/g, 'spicy'],
+    [/\b(?:teekha|tikha)\b/g, 'spicy'],
+    [/\b(\d[\d,]*)\s+(?:rupees?\s+)?ke\s+andar\b/g, 'under $1'],
+    [/\b(\d[\d,]*)\s+(?:rupees?\s+)?se\s+kam\b/g, 'under $1'],
+    [/\b(\d+)\s*(?:minutes?|mins?|min)\s+(?:mein|me)\b/g, 'within $1 minutes'],
+    [/\bjaldi\b/g, 'within 30 minutes'],
+  ]
+
+  for (const [pattern, replacement] of phrases) {
+    normalized = normalized.replace(pattern, replacement)
+  }
+  const hinglishNumbers: Record<string, number> = { ek: 1, do: 2, teen: 3 }
+  normalized = normalized.replace(
+    /\b(?:mujhe|mere liye)\s+(ek|do|teen)\b/g,
+    (_match: string, quantity: string) => String(hinglishNumbers[quantity]),
+  )
+  normalized = normalized.replace(
+    /\b(ek|do|teen)\b/g,
+    (_match: string, quantity: string) => String(hinglishNumbers[quantity]),
+  )
+
+  const fillers = new RegExp(`\\b(?:${hinglishFillers.join('|')})\\b`, 'g')
+  return normalized.replace(fillers, ' ').replace(/\s+/g, ' ').trim()
+}
+
 function quantityFrom(text: string): number {
-  const match = text.match(/\b(?:for|make it|quantity|qty|order|add|get|want)\s+(\d+|one|two|three|four|five|ten)\b/i)
-  return match ? Number(match[1]) || numberWords[match[1].toLowerCase()] : 1
+  const match = text.match(/^\s*(\d+|one|two|three|four|five|ten)\b|\b(?:for|make it|quantity|qty|order|add|get|want|remove)\s+(\d+|one|two|three|four|five|ten)\b/i)
+  const quantity = match?.[1] ?? match?.[2]
+  return quantity ? Number(quantity) || numberWords[quantity.toLowerCase()] : 1
 }
 
 function allergensFrom(text: string, profile: Profile): Allergen[] {
@@ -64,16 +116,17 @@ function allergensFrom(text: string, profile: Profile): Allergen[] {
 }
 
 export function parseOrder(text: string, profile: Profile): ParsedOrder {
-  const lower = text.toLowerCase()
+  const lower = normalizeHinglish(text)
   const priceMatches = [...lower.matchAll(
     /\b(?:under|below|less than|up to|within|budget(?: of)?)\s*(?:₹|rs\.?\s*)?([\d,]+)/gi,
   )]
   const priceMatch = priceMatches[priceMatches.length - 1]
   const etaMatches = [...lower.matchAll(/(?:arriv\w*\s+(?:in|within)\s+|within\s+|in\s+)(\d+)\s*(?:minutes?|mins?)\b/gi)]
   const etaMatch = etaMatches[etaMatches.length - 1]
-  const quantity = quantityFrom(text)
+  const quantity = quantityFrom(lower)
   const lessSpicy = /\b(?:less spicy|mild|not too spicy)\b/i.test(lower)
   const explicitVegetarian = /\b(?:vegetarian|vegan|veg)\b/i.test(lower)
+  const jainOnly = /\bjain\b/i.test(lower)
   const relaxesTime = /\b(?:no|without)\s+(?:(?:delivery|arrival)\s+)?(?:time|minutes?|mins?)\s+(?:limit|requirement|restriction|constraint|preference)\b|\b(?:remove|drop|ignore|relax)\b[\w\s'-]{0,24}\b(?:delivery time|arrival time|eta|time limit|time requirement|\d+\s*-?\s*minutes?)\b|\b(?:delivery time|arrival time|eta|time limit|time requirement)\b[\w\s'-]{0,32}\b(?:doesn't matter|does not matter|do not matter|not important|no preference|no limit|any time|remove|drop|ignore|relax)\b|\bany\s+(?:delivery time|arrival time|eta|time)\b/i.test(lower)
   const relaxesSpice = /\b(?:remove|drop|ignore|relax)\b[\w\s'-]{0,24}\b(?:spice level|spicy|spice|heat)\b|\b(?:spice level|spicy|spice|heat)\b[\w\s'-]{0,32}\b(?:doesn't matter|does not matter|do not matter|not important|no preference|no requirement|no restriction|no limit|remove|drop|ignore|relax)\b|\b(?:no|without)\s+(?:a\s+)?(?:spice|heat)\s+(?:level|limit|requirement|restriction|preference|constraint)\b|\bany\s+(?:spice level|spice|heat)\b/i.test(lower)
 
@@ -82,7 +135,7 @@ export function parseOrder(text: string, profile: Profile): ParsedOrder {
     .replace(/\b(?:peanuts?|groundnuts?|dairy|milk|cheese|butter|gluten|soya?|tree nuts?|almonds?|cashews?|walnuts?|eggs?|shellfish|prawns?|shrimp)\s*[- ]free\b/gi, ' ')
     .replace(/\b(?:under|below|less than|up to|within|budget(?: of)?)\s*(?:₹|rs\.?\s*)?[\d,]+/gi, ' ')
     .replace(/(?:arriv\w*\s+(?:in|within)\s+|within\s+|in\s+)\d+\s*(?:minutes?|mins?)\b/gi, ' ')
-    .replace(/\b(?:for|make it|quantity|qty)\s+(?:\d+|one|two|three|four|five|ten)\b/gi, ' ')
+    .replace(/\b(?:for|make it|quantity|qty|remove)\s+(?:\d+|one|two|three|four|five|ten)\b/gi, ' ')
     .replace(/[₹\d,]+/g, ' ')
     .replace(/-/g, ' ')
     .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
@@ -105,8 +158,9 @@ export function parseOrder(text: string, profile: Profile): ParsedOrder {
     maxMinutes: relaxesTime ? null : etaMatch ? Number(etaMatch[1]) : null,
     minSpice: !relaxesSpice && !lessSpicy && /\bspicy|spicier|hot\b/i.test(lower) ? 4 : null,
     maxSpice: !relaxesSpice && lessSpicy ? 2 : null,
-    vegOnly: explicitVegetarian || profile.diet === 'veg' || profile.diet === 'jain',
-    excludedAllergens: allergensFrom(text, profile),
+    vegOnly: explicitVegetarian || jainOnly || profile.diet === 'veg' || profile.diet === 'jain',
+    jainOnly,
+    excludedAllergens: allergensFrom(lower, profile),
     isQuantityEdit: /\b(?:make it|change it to|set it to)\s+(?:\d+|one|two|three|four|five|ten)\b/i.test(lower),
     isSwap: /\b(?:swap|replace|instead)\b/i.test(lower),
   }
@@ -117,9 +171,11 @@ export function matchesOrderConstraints(
   vegType: string,
   spiceLevel: number,
   constraints: ParsedOrder,
+  jainFriendly = false,
 ): boolean {
   return !constraints.excludedAllergens.some((allergen) => allergens.includes(allergen))
     && (!constraints.vegOnly || vegType === 'veg')
+    && (!constraints.jainOnly || jainFriendly)
     && (constraints.minSpice === null || spiceLevel >= constraints.minSpice)
     && (constraints.maxSpice === null || spiceLevel <= constraints.maxSpice)
 }
@@ -132,7 +188,7 @@ export function matchesDishQuery(dishName: string, cuisine: string, query: strin
 }
 
 export function matchBrowseSelection(text: string, dishNames: readonly string[]): number[] {
-  const normalized = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const normalized = normalizeHinglish(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   const ordinal = normalized.match(/\b(?:first|1st|1|second|2nd|2|third|3rd|3)\b/)
   const ordinalIndices: Record<string, number> = {
     first: 0, '1st': 0, '1': 0, second: 1, '2nd': 1, '2': 1, third: 2, '3rd': 2, '3': 2,
@@ -158,31 +214,31 @@ export function matchBrowseSelection(text: string, dishNames: readonly string[])
 }
 
 export function isYes(text: string): boolean {
-  return /^(?:yes|y|yeah|yep|confirm|place it|go ahead|do it|okay|ok)$/i.test(text.trim())
+  return /^(?:yes|y|yeah|yep|confirm(?: order)?|place it|go ahead|do it|okay|ok)$/i.test(normalizeHinglish(text))
 }
 
 export function isNo(text: string): boolean {
-  return /^(?:no|n|nope|don't|do not|cancel)$/i.test(text.trim())
+  return /^(?:no|n|nope|nahi|don't|do not|cancel)$/i.test(normalizeHinglish(text))
 }
 
 export function isPreviewRequest(text: string): boolean {
-  const normalized = text.trim().toLowerCase().replace(/[.!?]+$/, '')
+  const normalized = normalizeHinglish(text).replace(/[.!?]+$/, '')
   return /^(?:(?:please|can you|could you)\s+)?(?:please\s+)?(?:show|view|refresh|check|review|open)\b.*\bpreview\b.*$/.test(normalized)
     || /^(?:(?:my|the|order|cart)\s+)*preview(?:\s+(?:my|the|order|cart|please))*$/.test(normalized)
 }
 
 export function isQuantityEdit(text: string): boolean {
-  return /\b(?:make it|change it to|set it to)\s+(?:\d+|one|two|three|four|five|ten)\b/i.test(text)
+  return /\b(?:make it|change it to|set it to)\s+(?:\d+|one|two|three|four|five|ten)\b/i.test(normalizeHinglish(text))
 }
 
 export function targetQuantity(text: string): number | null {
-  const match = text.match(/\b(?:make it|change it to|set it to)\s+(\d+|one|two|three|four|five|ten)\b/i)
+  const match = normalizeHinglish(text).match(/\b(?:make it|change it to|set it to)\s+(\d+|one|two|three|four|five|ten)\b/i)
   if (!match) return null
   return Number(match[1]) || numberWords[match[1].toLowerCase()] || null
 }
 
 export function looksAmbiguous(text: string, cart: Cart | null, profile?: Profile): string | null {
-  const normalized = text.toLowerCase().trim()
+  const normalized = normalizeHinglish(text)
   if (/^(?:something nice|anything nice|surprise me|something to eat|food)$/i.test(normalized)) {
     return 'What cuisine or dish are you in the mood for? You can also say “surprise me”.'
   }

@@ -5,7 +5,7 @@ import ChatPanel from './components/ChatPanel'
 import OrderPanel from './components/OrderPanel'
 import ProfilePanel from './components/ProfilePanel'
 import ToolTracePanel from './components/ToolTracePanel'
-import { isNo, isPreviewRequest, isQuantityEdit, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, parseOrder, targetQuantity } from './lib/agent'
+import { isNo, isPreviewRequest, isQuantityEdit, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, normalizeHinglish, parseOrder, targetQuantity } from './lib/agent'
 import { apiRequest, callMcp, configuredApiUrl } from './lib/api'
 import type {
   Cart,
@@ -311,7 +311,9 @@ function App() {
     const oldDish = menu.dishes.find((dish) => dish.id === current.dish_id)
     const replacement = menu.dishes
       .filter((dish) => dish.id !== current.dish_id)
-      .filter((dish) => matchesOrderConstraints(dish.allergens, dish.veg_type, dish.spice_level, parsed))
+      .filter((dish) => matchesOrderConstraints(
+        dish.allergens, dish.veg_type, dish.spice_level, parsed, dish.jain_friendly,
+      ))
       .filter((dish) => !oldDish || dish.spice_level < oldDish.spice_level)
       .sort((left, right) => left.spice_level - right.spice_level || right.rating - left.rating)[0]
     if (!replacement) {
@@ -348,6 +350,7 @@ function App() {
         dish.veg_type,
         dish.spice_level,
         parsed,
+        dish.jain_friendly,
       ))
       .filter(({ restaurant, dish }) => matchesDishQuery(dish.name, restaurant.cuisine, parsed.query))
       .filter(({ dish }) => budget === null || dish.price * parsed.quantity <= budget)
@@ -390,6 +393,7 @@ function App() {
       selected.dish.veg_type,
       selected.dish.spice_level,
       parsed,
+      selected.dish.jain_friendly,
     ) || (parsed.maxPrice !== null && selected.dish.price * parsed.quantity > parsed.maxPrice)
       || (parsed.maxMinutes !== null && (selected.dish.eta_minutes ?? Infinity) > parsed.maxMinutes)) {
       setBrowseCandidates([])
@@ -407,32 +411,61 @@ function App() {
   async function handleSend(rawText: string): Promise<void> {
     const raw = rawText.trim()
     if (!raw || busy || !profile) return
+    const normalized = normalizeHinglish(raw)
     setMessages((current) => [...current, message(raw, 'user')])
     setAppError('')
     setBusy(true)
     try {
-      if (isYes(raw) && preview) {
-        await confirmOrder()
-        return
+      if (isYes(normalized)) {
+        if (preview) {
+          await confirmOrder()
+          return
+        }
+        if (normalized === 'confirm order') {
+          await streamReply('There is no current order preview to confirm. Add an item or refresh your cart preview first.')
+          return
+        }
       }
-      if (isNo(raw) && preview) {
+      if (isNo(normalized) && preview) {
         setHighValueArmed(false)
         await streamReply('No order placed. Your cart is unchanged; you can edit it or ask me to refresh the preview.')
         return
       }
-      if (/\b(?:cancel|stop)\b.*\border\b/i.test(raw) && activeOrder) {
+      if (/\b(?:cancel|stop)\b.*\border\b/i.test(normalized)) {
+        if (preview && !activeOrder) {
+          setHighValueArmed(false)
+          await streamReply('No order placed. Your cart is unchanged; you can keep editing or refresh the preview.')
+          return
+        }
+        if (!activeOrder) {
+          await streamReply('There is no active order to cancel.')
+          return
+        }
         const cancelled = await runTool<Order>('cancel_order', { order_id: activeOrder.order_id })
         setActiveOrder(cancelled)
         await streamReply(`Order #${cancelled.order_id} is ${cancelled.status.toLowerCase()}.`)
         return
       }
-      if (/\b(?:track|status|where is|where's)\b/i.test(raw) && activeOrder) {
+      if (/\b(?:track|status|where is|where's)\b/i.test(normalized)) {
+        if (!activeOrder) {
+          await streamReply('There is no active order to track yet.')
+          return
+        }
         const latest = await runTool<Order>('track_order', { order_id: activeOrder.order_id })
         setActiveOrder(latest)
         await streamReply(`Order #${latest.order_id} is currently ${latest.status.toLowerCase().replaceAll('_', ' ')}.`)
         return
       }
-      if (isPreviewRequest(raw)) {
+      if (/\bview cart\b/i.test(normalized)) {
+        const updatedCart = await runTool<Cart>('view_cart')
+        setCart(updatedCart)
+        const items = updatedCart.items.map((item) => `${item.quantity} × ${item.name}`).join(', ')
+        await streamReply(items
+          ? `Your cart has ${items}. Total: ₹${updatedCart.total.toLocaleString('en-IN')}.`
+          : 'Your cart is empty. Add a dish and I’ll show it here.')
+        return
+      }
+      if (isPreviewRequest(normalized)) {
         if (!cart?.items.length) {
           await streamReply('Your cart is empty, so there is no order preview yet. Add an item first and I’ll prepare one.')
           return
@@ -442,8 +475,29 @@ function App() {
         return
       }
 
+      if (/\bremove\b/i.test(normalized)) {
+        if (!cart?.items.length) {
+          await streamReply('Your cart is empty; there is nothing to remove.')
+          return
+        }
+        const parsedRemoval = parseOrder(normalized, profile)
+        const terms = parsedRemoval.query.split(/\s+/).filter(Boolean)
+        const matches = cart.items.filter((item) =>
+          terms.every((term) => item.name.toLowerCase().includes(term)))
+        const item = matches.length === 1 ? matches[0] : !terms.length && cart.items.length === 1
+          ? cart.items[0] : null
+        if (!item) {
+          await streamReply('Which cart item should I remove? Please name the dish.')
+          return
+        }
+        const quantity = Math.min(parsedRemoval.quantity, item.quantity)
+        await addQuantity(item.dish_id, -quantity)
+        await streamReply(`Removed ${quantity} ${item.name} from your cart.`)
+        return
+      }
+
       const answeredQuestion = pendingQuestion !== null
-      const request = pendingQuestion ? `${pendingQuestion.original} ${raw}` : raw
+      const request = pendingQuestion ? `${pendingQuestion.original} ${normalized}` : normalized
       setPendingQuestion(null)
 
       if (!answeredQuestion) {
