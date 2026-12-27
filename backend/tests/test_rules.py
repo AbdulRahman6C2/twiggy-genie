@@ -1,6 +1,7 @@
 import json, os, tempfile
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/test.db"
 from datetime import datetime
+import math
 from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import func, select
@@ -48,7 +49,76 @@ def mcp_call(c, h, name, arguments=None):
 def test_diet_and_allergen(client):
     assert add(client, auth(client, diet="veg"), "D0002").json()["error"] == "DIET_VIOLATION"
     assert add(client, auth(client, allergens=["gluten"]), "D0003").json()["error"] == "ALLERGEN_VIOLATION"
-    assert client.post("/api/eval/token", json={"diet": "veg", "allergens": ["nuts"], "city": "Pune"}).status_code == 422
+    assert client.post("/api/eval/token", json={"diet": "veg", "allergens": ["unknown"], "city": "Pune"}).status_code == 422
+
+def test_diet_edges_and_allergen_aliases_are_enforced(client):
+    with Session() as db:
+        egg_dish = db.get(Dish, "D0002")
+        jain_dish = db.get(Dish, "D0001")
+        original_type, original_jain_type = egg_dish.veg_type, jain_dish.veg_type
+        original_jain, original_allergens = jain_dish.jain_friendly, egg_dish.allergens
+        egg_dish.veg_type, egg_dish.allergens = "egg", ["  EGGS  "]
+        jain_dish.veg_type, jain_dish.jain_friendly = "veg", True
+        db.commit()
+
+    try:
+        veg = auth(client, diet="veg")
+        assert mcp_call(client, veg, "add_to_cart", {"dish_id": "D0002"})["isError"]
+
+        eggetarian = auth(client, diet="eggetarian", allergens=["egg"])
+        assert mcp_call(client, eggetarian, "add_to_cart", {"dish_id": "D0002"})["isError"]
+        safe_eggetarian = auth(client, diet="eggetarian")
+        assert not mcp_call(client, safe_eggetarian, "add_to_cart", {"dish_id": "D0002"})["isError"]
+
+        with Session() as db:
+            db.get(Dish, "D0002").veg_type = "nonveg"
+            db.commit()
+        assert mcp_call(client, auth(client, diet="eggetarian"), "add_to_cart",
+                        {"dish_id": "D0002"})["isError"]
+
+        jain_user = auth(client, diet="jain")
+        assert not mcp_call(client, jain_user, "add_to_cart", {"dish_id": "D0001"})["isError"]
+        with Session() as db:
+            db.get(Dish, "D0001").jain_friendly = False
+            db.commit()
+        assert mcp_call(client, jain_user, "add_to_cart",
+                        {"dish_id": "D0001"})["isError"]
+
+        with Session() as db:
+            jain_dish = db.get(Dish, "D0001")
+            jain_dish.veg_type, jain_dish.jain_friendly = original_jain_type, original_jain
+            db.get(Dish, "D0002").veg_type = original_type
+            db.commit()
+
+        allergen_user = auth(client, allergens=["eGg"])
+        rejected = mcp_call(client, allergen_user, "add_to_cart", {"dish_id": "D0002"})
+        assert rejected["isError"]
+        assert "ALLERGEN_VIOLATION" in rejected["content"][0]["text"]
+
+        alias_user = auth(client, allergens=["  eggS "])
+        profile = client.get("/api/me", headers=alias_user).json()
+        assert profile["allergens"] == ["egg"]
+        menu_result = mcp_call(client, alias_user, "get_menu", {"restaurant_id": "R001"})
+        assert "D0002" not in [dish["id"] for dish in menu_result["structuredContent"]["dishes"]]
+    finally:
+        with Session() as db:
+            jain_dish = db.get(Dish, "D0001")
+            jain_dish.veg_type, jain_dish.jain_friendly = original_jain_type, original_jain
+            dish = db.get(Dish, "D0002")
+            dish.veg_type, dish.allergens = original_type, original_allergens
+            db.commit()
+
+def test_eval_tokens_create_isolated_users(client):
+    first = auth(client, diet="veg", allergens=["Peanuts", "nuts"], budget=300)
+    second = auth(client, diet="nonveg", city="Mumbai", budget=900)
+    first_token = first["Authorization"].removeprefix("Bearer ")
+    second_token = second["Authorization"].removeprefix("Bearer ")
+    assert first_token != second_token
+    assert client.get("/api/me", headers=first).json()["allergens"] == ["peanut", "tree_nut"]
+    assert client.get("/api/me", headers=second).json()["city"] == "Mumbai"
+
+    assert not mcp_call(client, first, "add_to_cart", {"dish_id": "D0001"})["isError"]
+    assert client.get("/api/cart", headers=second).json()["items"] == []
 
 def test_eval_token_shape_and_restaurant_filters(client):
     response = client.post("/api/eval/token", json={
@@ -182,10 +252,11 @@ def test_order_rechecks_restaurant_open_status(client):
     try:
         h = auth(client)
         assert mcp_call(client, h, "add_to_cart", {"dish_id": dish_id})["isError"] is False
+        confirmation_id = preview(client, h)["confirmation_id"]
         with Session() as db:
             db.get(Restaurant, "R013").is_open = False
             db.commit()
-        rejected = mcp_call(client, h, "preview_order")
+        rejected = mcp_call(client, h, "place_order", {"confirmation_id": confirmation_id})
         assert rejected["isError"] is True
         assert "RESTAURANT_CLOSED" in rejected["content"][0]["text"]
     finally:
@@ -193,6 +264,40 @@ def test_order_rechecks_restaurant_open_status(client):
             restaurant = db.get(Restaurant, "R013")
             restaurant.is_open, restaurant.open_hours = original
             db.commit()
+
+def test_add_to_cart_rejects_closed_hours(client):
+    with Session() as db:
+        restaurant = db.get(Restaurant, "R001")
+        original_hours = restaurant.open_hours
+        restaurant.open_hours = "00:00-11:59"
+        db.commit()
+    try:
+        result = add(client, auth(client), "D0001")
+        assert result.json()["error"] == "RESTAURANT_CLOSED"
+    finally:
+        with Session() as db:
+            db.get(Restaurant, "R001").open_hours = original_hours
+            db.commit()
+
+def test_eta_includes_distance_based_travel_time(client):
+    h = auth(client)
+    with Session() as db:
+        user = core.authenticate(db, h["Authorization"])
+        restaurant = db.get(Restaurant, "R001")
+        dish = db.get(Dish, "D0001")
+        user.lat, user.lng = restaurant.lat + 0.01, restaurant.lng
+        prep_minutes = dish.prep_minutes
+        delta_lat = math.radians(restaurant.lat - user.lat) / 2
+        delta_lng = math.radians(restaurant.lng - user.lng) / 2
+        a = math.sin(delta_lat) ** 2 + math.cos(math.radians(user.lat)) * math.cos(
+            math.radians(restaurant.lat)
+        ) * math.sin(delta_lng) ** 2
+        expected_eta = prep_minutes + math.ceil(12742 * math.asin(math.sqrt(a)) / 20 * 60)
+        db.commit()
+
+    assert not mcp_call(client, h, "add_to_cart", {"dish_id": "D0001"})["isError"]
+    preview_result = mcp_call(client, h, "preview_order")["structuredContent"]
+    assert preview_result["eta_minutes"] == expected_eta
 
 def test_eta_status_and_cancel(client, clock):
     h = auth(client); add(client, h)

@@ -165,6 +165,12 @@ export function isNo(text: string): boolean {
   return /^(?:no|n|nope|don't|do not|cancel)$/i.test(text.trim())
 }
 
+export function isPreviewRequest(text: string): boolean {
+  const normalized = text.trim().toLowerCase().replace(/[.!?]+$/, '')
+  return /^(?:(?:please|can you|could you)\s+)?(?:please\s+)?(?:show|view|refresh|check|review|open)\b.*\bpreview\b.*$/.test(normalized)
+    || /^(?:(?:my|the|order|cart)\s+)*preview(?:\s+(?:my|the|order|cart|please))*$/.test(normalized)
+}
+
 export function isQuantityEdit(text: string): boolean {
   return /\b(?:make it|change it to|set it to)\s+(?:\d+|one|two|three|four|five|ten)\b/i.test(text)
 }

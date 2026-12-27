@@ -63,7 +63,10 @@ erDiagram
 
 ## Guardrails and trust boundaries
 
-- Dietary and allergen checks, open-restaurant checks, budget/high-value checks, confirmation ownership/expiry/reuse, and order ownership are enforced in backend code.
+- Dietary and allergen checks, open-restaurant checks, budget/high-value checks, confirmation ownership/expiry/reuse, and order ownership are enforced in backend code. Allergen names are normalized case-insensitively across common aliases before comparison.
+- Jain filtering uses the dataset's `jain_friendly` safety label; the dataset does not provide ingredient-level data to independently infer onion, garlic, or root vegetables.
+- Restaurant availability is checked against both its enabled flag and current local opening hours when adding items and again before order placement.
+- Delivery ETA is the cart's maximum preparation time plus Haversine travel time at 20 km/h; missing delivery coordinates use the user's city-centre estimate.
 - Free-form dataset descriptions are not trusted tool output; restaurant descriptions returned through MCP are rebuilt from safe catalogue fields.
 - Client-side filtering improves matching but is not an authorization or safety boundary. The API and MCP handlers remain authoritative.
 - Production deployments should use HTTPS, a persistent PostgreSQL database, and an exact frontend origin allowlist. The example `FRONTEND_ORIGINS=*` is for local convenience only.

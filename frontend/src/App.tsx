@@ -5,7 +5,7 @@ import ChatPanel from './components/ChatPanel'
 import OrderPanel from './components/OrderPanel'
 import ProfilePanel from './components/ProfilePanel'
 import ToolTracePanel from './components/ToolTracePanel'
-import { isNo, isQuantityEdit, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, parseOrder, targetQuantity } from './lib/agent'
+import { isNo, isPreviewRequest, isQuantityEdit, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, parseOrder, targetQuantity } from './lib/agent'
 import { apiRequest, callMcp, configuredApiUrl } from './lib/api'
 import type {
   Cart,
@@ -97,6 +97,13 @@ function App() {
       }
     }, [apiUrl, token])
 
+  const refreshPreview = useCallback(async (accessToken = token): Promise<OrderPreview> => {
+    const updatedPreview = await runTool<OrderPreview>('preview_order', {}, accessToken)
+    setPreview(updatedPreview)
+    setHighValueArmed(false)
+    return updatedPreview
+  }, [runTool, token])
+
   const refreshCart = useCallback(async (accessToken = token): Promise<Cart> => {
     const updatedCart = await runTool<Cart>('view_cart', {}, accessToken)
     setCart(updatedCart)
@@ -105,10 +112,9 @@ function App() {
       setPreview(null)
       return updatedCart
     }
-    const updatedPreview = await runTool<OrderPreview>('preview_order', {}, accessToken)
-    setPreview(updatedPreview)
+    await refreshPreview(accessToken)
     return updatedCart
-  }, [runTool, token])
+  }, [refreshPreview, runTool, token])
 
   useEffect(() => {
     if (!apiUrl || !token) return
@@ -230,21 +236,29 @@ function App() {
 
   async function placeOrder(confirmHighValue: boolean): Promise<void> {
     if (!preview) return
-    await apiRequest(
-      apiUrl,
-      `/api/confirmations/${encodeURIComponent(preview.confirmation_id)}/approve`,
-      token,
-      { method: 'POST' },
-    )
-    const order = await runTool<Order>('place_order', {
-      confirmation_id: preview.confirmation_id,
-      ...(confirmHighValue ? { confirm_high_value: true } : {}),
-    })
-    setActiveOrder(order)
-    setPreview(null)
-    setHighValueArmed(false)
-    await refreshCart()
-    await streamReply(`Your order is placed! Order #${order.order_id} is ${order.status.toLowerCase().replaceAll('_', ' ')}. I’ll keep the status updated here.`)
+    try {
+      await apiRequest(
+        apiUrl,
+        `/api/confirmations/${encodeURIComponent(preview.confirmation_id)}/approve`,
+        token,
+        { method: 'POST' },
+      )
+      const order = await runTool<Order>('place_order', {
+        confirmation_id: preview.confirmation_id,
+        ...(confirmHighValue ? { confirm_high_value: true } : {}),
+      })
+      setActiveOrder(order)
+      setPreview(null)
+      setHighValueArmed(false)
+      await refreshCart()
+      await streamReply(`Your order is placed! Order #${order.order_id} is ${order.status.toLowerCase().replaceAll('_', ' ')}. I’ll keep the status updated here.`)
+    } catch (reason) {
+      if (reason instanceof Error && /CONFIRMATION_EXPIRED|CART_CHANGED/i.test(reason.message)) {
+        setPreview(null)
+        setHighValueArmed(false)
+      }
+      throw reason
+    }
   }
 
   async function confirmOrder(): Promise<void> {
@@ -418,6 +432,15 @@ function App() {
         await streamReply(`Order #${latest.order_id} is currently ${latest.status.toLowerCase().replaceAll('_', ' ')}.`)
         return
       }
+      if (isPreviewRequest(raw)) {
+        if (!cart?.items.length) {
+          await streamReply('Your cart is empty, so there is no order preview yet. Add an item first and I’ll prepare one.')
+          return
+        }
+        const refreshed = await refreshPreview()
+        await streamReply(`Your order preview is refreshed in the cart: ₹${refreshed.total.toLocaleString('en-IN')} total, about ${refreshed.eta_minutes} minutes to ${refreshed.address}. Review it before confirming.`)
+        return
+      }
 
       const answeredQuestion = pendingQuestion !== null
       const request = pendingQuestion ? `${pendingQuestion.original} ${raw}` : raw
@@ -469,10 +492,9 @@ function App() {
 
   async function handleManualPreview(): Promise<void> {
     setBusy(true)
+    setAppError('')
     try {
-      const refreshed = await runTool<OrderPreview>('preview_order')
-      setPreview(refreshed)
-      setHighValueArmed(false)
+      await refreshPreview()
     } catch (reason) {
       setAppError(reason instanceof Error ? reason.message : 'Could not refresh preview.')
     } finally {

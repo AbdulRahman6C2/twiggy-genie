@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, parseOrder } from './agent'
+import { isPreviewRequest, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, parseOrder } from './agent'
 import type { Cart, Profile } from './types'
 
 const profile: Profile = {
@@ -107,5 +107,12 @@ describe('order request parsing', () => {
     expect(matchBrowseSelection('Add the Masala Dosa Large from Sweet Corner 85 to my cart.', options)).toEqual([0])
     expect(matchBrowseSelection('I want the first one.', options)).toEqual([0])
     expect(matchBrowseSelection('Masala Dosa', options)).toEqual([0, 1, 2])
+  })
+
+  it('recognizes natural-language requests to show or refresh the cart preview', () => {
+    expect(isPreviewRequest('Show the order preview')).toBe(true)
+    expect(isPreviewRequest('Could you view my cart preview?')).toBe(true)
+    expect(isPreviewRequest('Refresh preview please')).toBe(true)
+    expect(isPreviewRequest('Show me dosa options')).toBe(false)
   })
 })

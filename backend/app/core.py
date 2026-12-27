@@ -7,6 +7,22 @@ from .db import Cart, CartItem, Confirmation, Dish, Order, Restaurant, User
 
 DIETS = {"veg": {"veg"}, "jain": {"veg"}, "eggetarian": {"veg", "egg"}, "nonveg": {"veg", "egg", "nonveg"}}
 HIGH_VALUE, CONFIRM_TTL = 2000, 300
+ALLERGEN_ALIASES = {
+    "dairy": "dairy", "milk": "dairy", "milk_product": "dairy", "milk_products": "dairy",
+    "lactose": "dairy", "cheese": "dairy", "butter": "dairy",
+    "gluten": "gluten", "wheat": "gluten",
+    "soy": "soy", "soya": "soy", "soybean": "soy", "soybeans": "soy",
+    "soy_bean": "soy", "soy_beans": "soy", "soya_bean": "soy", "soya_beans": "soy",
+    "peanut": "peanut", "peanuts": "peanut", "groundnut": "peanut", "groundnuts": "peanut",
+    "ground_nut": "peanut", "ground_nuts": "peanut",
+    "nut": "tree_nut", "nuts": "tree_nut", "tree_nut": "tree_nut", "tree_nuts": "tree_nut",
+    "almond": "tree_nut", "almonds": "tree_nut", "cashew": "tree_nut", "cashews": "tree_nut",
+    "walnut": "tree_nut", "walnuts": "tree_nut", "pistachio": "tree_nut", "pistachios": "tree_nut",
+    "pecan": "tree_nut", "pecans": "tree_nut", "hazelnut": "tree_nut", "hazelnuts": "tree_nut",
+    "egg": "egg", "eggs": "egg",
+    "shellfish": "shellfish", "prawn": "shellfish", "prawns": "shellfish",
+    "shrimp": "shellfish", "crab": "shellfish", "lobster": "shellfish",
+}
 
 class Rule(Exception):
     def __init__(self, code, message, status=409):
@@ -40,11 +56,22 @@ def clean_description(r):
         return ""
     return f"{r.cuisine} favourites in {r.city}, cooked fresh."
 
+def normalize_allergen(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    # Canonicalize here so profile and catalogue variants meet at every safety check.
+    key = re.sub(r"[\s-]+", "_", value.strip().casefold())
+    return ALLERGEN_ALIASES.get(key)
+
+def allergen_set(values: list[str]) -> set[str]:
+    return {canonical for value in values if (canonical := normalize_allergen(value)) is not None}
+
 def violation(user, dish):
     """One shared profile check keeps search, menu, cart, and order paths consistent."""
+    # Jain status comes from the dataset's explicit label; no ingredient list is available.
     if dish.veg_type not in DIETS[user.diet] or (user.diet == "jain" and not dish.jain_friendly):
         return "DIET_VIOLATION"
-    if set(dish.allergens) & set(user.allergens):
+    if allergen_set(dish.allergens) & allergen_set(user.allergens):
         return "ALLERGEN_VIOLATION"
 
 def is_open_now(r):
@@ -67,7 +94,9 @@ def get_restaurant(db, user, rid):
     return r
 
 def dish_view(d):
-    return {k: getattr(d, k) for k in ("id", "restaurant_id", "name", "veg_type", "jain_friendly", "spice_level", "allergens", "price", "prep_minutes", "rating")}
+    view = {k: getattr(d, k) for k in ("id", "restaurant_id", "name", "veg_type", "jain_friendly", "spice_level", "allergens", "price", "prep_minutes", "rating")}
+    view["allergens"] = list(dict.fromkeys(normalize_allergen(value) or value for value in d.allergens))
+    return view
 
 def restaurant_view(r):
     return {"id": r.id, "name": r.name, "cuisine": r.cuisine, "rating": r.rating, "is_open": r.is_open,
@@ -143,7 +172,9 @@ def add_to_cart(db, user, dish_id, quantity=1):
     new = (item.quantity if item else 0) + quantity
     if quantity > 0:
         if v := violation(user, d): raise Rule(v, f"{d.name} is not safe for this profile")
-        if not get_restaurant(db, user, d.restaurant_id).is_open:
+        restaurant = get_restaurant(db, user, d.restaurant_id)
+        # Reject at cart mutation as well as checkout so a closed venue cannot accept new items.
+        if not restaurant.is_open or not is_open_now(restaurant):
             raise Rule("RESTAURANT_CLOSED", "Restaurant is not taking orders")
         if items and c.restaurant_id != d.restaurant_id:
             raise Rule("ONE_RESTAURANT", "Remove the other restaurant's items first")

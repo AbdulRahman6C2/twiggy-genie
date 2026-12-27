@@ -5,7 +5,7 @@ from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from . import core
@@ -13,14 +13,25 @@ from .db import Base, Session, User, engine
 from .mcp_server import mcp
 
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
-Allergen = Literal["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"]
 City = Literal["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"]
 
 class Profile(BaseModel):
     diet: Diet
-    allergens: list[Allergen]
+    allergens: list[str]
     city: City
     budget: int | None = Field(None, gt=0)
+
+    @field_validator("allergens")
+    @classmethod
+    def normalize_allergens(cls, values: list[str]) -> list[str]:
+        normalized = []
+        for value in values:
+            allergen = core.normalize_allergen(value)
+            if allergen is None:
+                raise ValueError(f"Unsupported allergen: {value}")
+            if allergen not in normalized:
+                normalized.append(allergen)
+        return normalized
 
 class FullProfile(Profile):
     address: str = Field(min_length=3)

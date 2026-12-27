@@ -71,7 +71,7 @@ export default function CartPanel({
               <span className="preview-check">✓</span>
               <div>
                 <strong>Order preview</strong>
-                <small>{preview ? 'Checked against your profile' : 'Refreshing after cart changes…'}</small>
+                <small>{preview ? 'Checked against your profile' : 'Refresh before confirming your order'}</small>
               </div>
             </div>
             {preview ? (
@@ -83,7 +83,7 @@ export default function CartPanel({
                 <details className="confirmation-id">
                   <summary>Preview confirmation details</summary>
                   <code>{preview.confirmation_id}</code>
-                  <small>Expires in {preview.expires_in_seconds} seconds. Any cart or profile change needs a new preview.</small>
+                  <small>Valid for {preview.expires_in_seconds} seconds after creation. Refresh if it expires or your cart changes.</small>
                 </details>
                 {preview.requires_high_value_confirmation && (
                   <p className="high-value-warning">
@@ -91,6 +91,9 @@ export default function CartPanel({
                   </p>
                 )}
                 <div className="confirm-actions">
+                  <button className="button button-outline button-wide" disabled={busy} onClick={onPreview} type="button">
+                    Refresh preview
+                  </button>
                   <button className="button button-primary button-wide" disabled={busy} onClick={onConfirm} type="button">
                     {preview.requires_high_value_confirmation && highValueArmed
                       ? 'Yes, place order over ₹2,000'
