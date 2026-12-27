@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { looksAmbiguous, matchesDishQuery, matchesOrderConstraints, parseOrder } from './agent'
+import { looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, parseOrder } from './agent'
 import type { Cart, Profile } from './types'
 
 const profile: Profile = {
@@ -33,11 +33,60 @@ describe('order request parsing', () => {
     expect(matchesOrderConstraints([], 'veg', 4, parsed)).toBe(true)
   })
 
+  it('does not mistake a nearby allergen exclusion for a relaxed delivery-time limit', () => {
+    const parsed = parseOrder(
+      'Order any spicy meal under ₹300, no-peanuts, arriving within 30 minutes.',
+      profile,
+    )
+
+    expect(parsed).toMatchObject({
+      maxMinutes: 30,
+      minSpice: 4,
+      excludedAllergens: ['peanut'],
+    })
+  })
+
   it('parses quantities and dish terms for direct and follow-up orders', () => {
     const order = parseOrder('order 10 paneer biryanis for the office', profile)
     expect(order.quantity).toBe(10)
     expect(order.query).toBe('paneer biryani')
     expect(parseOrder('make it two', profile).quantity).toBe(2)
+    expect(parseOrder('Show me dosa options.', profile).query).toBe('dosa')
+  })
+
+  it('does not turn city and relaxed delivery or spice preferences into dish keywords', () => {
+    const parsed = parseOrder(
+      'Find me any vegetarian dish under ₹500 in Bengaluru with no peanuts; delivery time and spice level do not matter.',
+      profile,
+    )
+
+    expect(parsed).toMatchObject({
+      query: '',
+      maxPrice: 500,
+      maxMinutes: null,
+      minSpice: null,
+      maxSpice: null,
+      vegOnly: true,
+      excludedAllergens: ['peanut'],
+    })
+  })
+
+  it('clears earlier ETA and spice filters when a no-match follow-up explicitly relaxes them', () => {
+    const parsed = parseOrder(
+      'Order something spicy under ₹300 arriving in 30 minutes, no peanuts. '
+        + 'Please remove the spicy and 30-minute requirements; keep my vegetarian diet and find a meal under ₹500.',
+      profile,
+    )
+
+    expect(parsed).toMatchObject({
+      query: '',
+      maxPrice: 500,
+      maxMinutes: null,
+      minSpice: null,
+      maxSpice: null,
+      vegOnly: true,
+      excludedAllergens: ['peanut'],
+    })
   })
 
   it('asks one question for vague requests and quantity edits without a cart', () => {
@@ -51,5 +100,12 @@ describe('order request parsing', () => {
     expect(matchesDishQuery('Gulab Jamun', 'Indian', 'dosa')).toBe(false)
     expect(matchesDishQuery('Masala Dosa', 'South Indian', 'dosa')).toBe(true)
     expect(matchesDishQuery('Pad Thai', 'Thai', 'thai')).toBe(true)
+  })
+
+  it('matches a chat selection to the visible browse results without searching the restaurant name', () => {
+    const options = ['Masala Dosa (Large)', 'Masala Dosa (Combo)', 'Mysore Masala Dosa (Regular)']
+    expect(matchBrowseSelection('Add the Masala Dosa Large from Sweet Corner 85 to my cart.', options)).toEqual([0])
+    expect(matchBrowseSelection('I want the first one.', options)).toEqual([0])
+    expect(matchBrowseSelection('Masala Dosa', options)).toEqual([0, 1, 2])
   })
 })

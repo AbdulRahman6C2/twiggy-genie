@@ -5,7 +5,7 @@ import ChatPanel from './components/ChatPanel'
 import OrderPanel from './components/OrderPanel'
 import ProfilePanel from './components/ProfilePanel'
 import ToolTracePanel from './components/ToolTracePanel'
-import { isNo, isQuantityEdit, isYes, looksAmbiguous, matchesDishQuery, matchesOrderConstraints, parseOrder, targetQuantity } from './lib/agent'
+import { isNo, isQuantityEdit, isYes, looksAmbiguous, matchBrowseSelection, matchesDishQuery, matchesOrderConstraints, parseOrder, targetQuantity } from './lib/agent'
 import { apiRequest, callMcp, configuredApiUrl } from './lib/api'
 import type {
   Cart,
@@ -71,6 +71,7 @@ function App() {
   const [savingProfile, setSavingProfile] = useState(false)
   const [appError, setAppError] = useState('')
   const [pendingQuestion, setPendingQuestion] = useState<{ original: string } | null>(null)
+  const [browseCandidates, setBrowseCandidates] = useState<Array<{ restaurant: Restaurant; dish: Dish }>>([])
   const sessionKey = apiUrl && token ? `${apiUrl}:${token}` : ''
   const loadingSession = Boolean(sessionKey && loadedSession !== sessionKey)
 
@@ -167,8 +168,7 @@ function App() {
     } catch {
       setAppError('This browser blocked local storage. Your session will not persist after refresh.')
     }
-    setToken('')
-    setProfile(null)
+    clearSessionState()
     setApiUrl(normalized)
     setAppError('')
   }
@@ -183,19 +183,27 @@ function App() {
     setAppError('')
   }
 
+  function clearSessionState() {
+    setToken('')
+    setProfile(null)
+    setCart(null)
+    setPreview(null)
+    setHighValueArmed(false)
+    setActiveOrder(null)
+    setMessages([])
+    setTraces([])
+    setPendingQuestion(null)
+    setBrowseCandidates([])
+    setLoadedSession('')
+  }
+
   function logout() {
     try {
       localStorage.removeItem(TOKEN_KEY)
     } catch {
       setAppError('Could not clear the saved session from this browser.')
     }
-    setToken('')
-    setProfile(null)
-    setCart(null)
-    setPreview(null)
-    setActiveOrder(null)
-    setMessages([])
-    setTraces([])
+    clearSessionState()
   }
 
   async function saveProfile(updatedProfile: Profile): Promise<void> {
@@ -208,6 +216,7 @@ function App() {
         { method: 'PUT', body: JSON.stringify(updatedProfile) },
       )
       setProfile(saved)
+      setBrowseCandidates([])
       await refreshCart()
     } finally {
       setSavingProfile(false)
@@ -303,6 +312,7 @@ function App() {
 
   async function searchAndAdd(request: string, browseOnly: boolean): Promise<void> {
     if (!profile) return
+    setBrowseCandidates([])
     const parsed = parseOrder(request, profile)
     const budget = parsed.maxPrice
     const itemPriceLimit = budget === null ? undefined : Math.floor(budget / parsed.quantity)
@@ -336,7 +346,9 @@ function App() {
       return
     }
     if (browseOnly) {
-      const options = candidates.slice(0, 3).map(({ restaurant, dish }) =>
+      const visibleCandidates = candidates.slice(0, 3)
+      setBrowseCandidates(visibleCandidates)
+      const options = visibleCandidates.map(({ restaurant, dish }) =>
         `${dish.name} at ${restaurant.name} — ₹${dish.price}, ~${dish.eta_minutes} min`)
       await streamReply(`Here are safe matches:\n${options.join('\n')}\n\nTell me which one you’d like in your cart.`)
       return
@@ -346,6 +358,36 @@ function App() {
     await runTool<Cart>('add_to_cart', { dish_id: dish.id, quantity: parsed.quantity })
     await refreshCart()
     await streamReply(`I found ${dish.name} at ${restaurant.name} (₹${dish.price} each, spice ${dish.spice_level}/5, about ${dish.eta_minutes} minutes). It’s in your cart. Your order preview is ready—review it and say “yes” or use the confirm button when you want me to place it.`)
+  }
+
+  async function addBrowseSelection(request: string): Promise<boolean> {
+    if (!profile || !browseCandidates.length) return false
+    const matches = matchBrowseSelection(request, browseCandidates.map(({ dish }) => dish.name))
+    if (!matches.length) return false
+    if (matches.length > 1) {
+      await streamReply('I found more than one matching dish. Please say the first, second, or third option.')
+      return true
+    }
+
+    const selected = browseCandidates[matches[0]]
+    const parsed = parseOrder(request, profile)
+    if (!matchesOrderConstraints(
+      selected.dish.allergens,
+      selected.dish.veg_type,
+      selected.dish.spice_level,
+      parsed,
+    ) || (parsed.maxPrice !== null && selected.dish.price * parsed.quantity > parsed.maxPrice)
+      || (parsed.maxMinutes !== null && (selected.dish.eta_minutes ?? Infinity) > parsed.maxMinutes)) {
+      setBrowseCandidates([])
+      await streamReply('That option does not meet your current diet, allergen, budget, or delivery constraints. Tell me what you would like to change.')
+      return true
+    }
+
+    await runTool<Cart>('add_to_cart', { dish_id: selected.dish.id, quantity: parsed.quantity })
+    setBrowseCandidates([])
+    await refreshCart()
+    await streamReply(`Added ${selected.dish.name} from ${selected.restaurant.name} to your cart. Your order preview is ready—review it before confirming.`)
+    return true
   }
 
   async function handleSend(rawText: string): Promise<void> {
@@ -395,6 +437,7 @@ function App() {
 
       const browseOnly = /\b(?:show|search|browse|menu|options|recommend)\b/i.test(request)
         && !/\b(?:order|add|place|buy)\b/i.test(request)
+      if (!browseOnly && await addBrowseSelection(raw)) return
       await searchAndAdd(request, browseOnly)
     } catch (reason) {
       const errorText = reason instanceof Error ? reason.message : 'Something went wrong.'

@@ -27,11 +27,16 @@ const numberWords: Record<string, number> = { one: 1, two: 2, three: 3, four: 4,
 const stopWords = new Set([
   'a', 'an', 'the', 'i', 'am', 'im', "i'm", 'm', 'me', 'my', 'please', 'order', 'get', 'give',
   'want', 'like', 'would', 'could', 'can', 'you', 'find', 'show', 'recommend', 'suggest',
-  'something', 'anything', 'surprise', 'nice', 'that', 'food', 'meal', 'dish', 'veg',
-  'vegetarian', 'vegan', 'nonveg', 'jain', 'eggetarian', 'spicy', 'mild', 'light', 'less',
-  'more', 'dinner', 'lunch', 'breakfast', 'for', 'to', 'with', 'in', 'no', 'without',
+  'something', 'anything', 'any', 'surprise', 'nice', 'that', 'food', 'meal', 'dish', 'option',
+  'options', 'choice', 'choices', 'menu', 'veg',
+  'vegetarian', 'vegan', 'nonveg', 'non', 'jain', 'eggetarian', 'spicy', 'spicier', 'spice',
+  'heat', 'hot', 'mild', 'light', 'less',
+  'more', 'dinner', 'lunch', 'breakfast', 'for', 'to', 'with', 'in', 'and', 'no', 'without',
   'under', 'below', 'within', 'minutes', 'minute', 'mins', 'min', 'arrives', 'arrive',
-  'arriving', 'it', 'from', 'restaurant', 'office', 'team', 'friends', 'people', 'servings',
+  'arriving', 'it', 'from', 'restaurant', 'restaurants', 'office', 'team', 'friends', 'people',
+  'servings', 'bengaluru', 'mumbai', 'delhi', 'hyderabad', 'chennai', 'pune', 'delivery',
+  'time', 'level', 'do', 'not', 'matter', "doesn't", 'doesnt', "don't", 'remove', 'drop',
+  'ignore', 'relax', 'keep', 'diet', 'requirement', 'requirements', 'restriction', 'restrictions',
 ])
 
 function quantityFrom(text: string): number {
@@ -41,7 +46,8 @@ function quantityFrom(text: string): number {
 
 function allergensFrom(text: string, profile: Profile): Allergen[] {
   const found = new Set<Allergen>(profile.allergens)
-  const declarations = text.matchAll(
+  const normalized = text.replace(/-/g, ' ')
+  const declarations = normalized.matchAll(
     /\b(?:no|without|free of|allergic to|allergy to|can't eat)\s+(?:any\s+)?([a-z ]+?)(?=$|[,.;!?]|\s+(?:under|below|arriv|within|i am|i'm)\b)/gi,
   )
   for (const declaration of declarations) {
@@ -52,7 +58,7 @@ function allergensFrom(text: string, profile: Profile): Allergen[] {
   }
   for (const [matcher, allergen] of allergenMatchers) {
     const allergenName = matcher.source.slice(2, matcher.source.lastIndexOf('\\b'))
-    if (new RegExp(`\\b${allergenName}\\s*[- ]free\\b`, 'i').test(text)) found.add(allergen)
+    if (new RegExp(`\\b${allergenName}\\s*[- ]free\\b`, 'i').test(normalized)) found.add(allergen)
   }
   return [...found]
 }
@@ -68,6 +74,8 @@ export function parseOrder(text: string, profile: Profile): ParsedOrder {
   const quantity = quantityFrom(text)
   const lessSpicy = /\b(?:less spicy|mild|not too spicy)\b/i.test(lower)
   const explicitVegetarian = /\b(?:vegetarian|vegan|veg)\b/i.test(lower)
+  const relaxesTime = /\b(?:no|without)\s+(?:(?:delivery|arrival)\s+)?(?:time|minutes?|mins?)\s+(?:limit|requirement|restriction|constraint|preference)\b|\b(?:remove|drop|ignore|relax)\b[\w\s'-]{0,24}\b(?:delivery time|arrival time|eta|time limit|time requirement|\d+\s*-?\s*minutes?)\b|\b(?:delivery time|arrival time|eta|time limit|time requirement)\b[\w\s'-]{0,32}\b(?:doesn't matter|does not matter|do not matter|not important|no preference|no limit|any time|remove|drop|ignore|relax)\b|\bany\s+(?:delivery time|arrival time|eta|time)\b/i.test(lower)
+  const relaxesSpice = /\b(?:remove|drop|ignore|relax)\b[\w\s'-]{0,24}\b(?:spice level|spicy|spice|heat)\b|\b(?:spice level|spicy|spice|heat)\b[\w\s'-]{0,32}\b(?:doesn't matter|does not matter|do not matter|not important|no preference|no requirement|no restriction|no limit|remove|drop|ignore|relax)\b|\b(?:no|without)\s+(?:a\s+)?(?:spice|heat)\s+(?:level|limit|requirement|restriction|preference|constraint)\b|\bany\s+(?:spice level|spice|heat)\b/i.test(lower)
 
   const query = lower
     .replace(/\b(?:no|without|free of|allergic to|allergy to|can't eat)\s+(?:any\s+)?[a-z ]+?(?=$|[,.;!?]|\s+(?:under|below|arriv|within|i am|i'm)\b)/gi, ' ')
@@ -76,10 +84,11 @@ export function parseOrder(text: string, profile: Profile): ParsedOrder {
     .replace(/(?:arriv\w*\s+(?:in|within)\s+|within\s+|in\s+)\d+\s*(?:minutes?|mins?)\b/gi, ' ')
     .replace(/\b(?:for|make it|quantity|qty)\s+(?:\d+|one|two|three|four|five|ten)\b/gi, ' ')
     .replace(/[₹\d,]+/g, ' ')
+    .replace(/-/g, ' ')
     .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
     .split(/\s+/)
     .filter(Boolean)
-    .filter((word) => !stopWords.has(word))
+    .filter((word) => !stopWords.has(word) && word !== profile.city.toLowerCase())
     .map((word) => {
       if (word === 'biryanis') return 'biryani'
       if (word === 'dosas') return 'dosa'
@@ -93,9 +102,9 @@ export function parseOrder(text: string, profile: Profile): ParsedOrder {
     query,
     quantity: Math.max(1, Math.min(quantity, 50)),
     maxPrice: priceMatch ? Number(priceMatch[1].replaceAll(',', '')) : profile.budget,
-    maxMinutes: etaMatch ? Number(etaMatch[1]) : null,
-    minSpice: !lessSpicy && /\bspicy|spicier|hot\b/i.test(lower) ? 4 : null,
-    maxSpice: lessSpicy ? 2 : null,
+    maxMinutes: relaxesTime ? null : etaMatch ? Number(etaMatch[1]) : null,
+    minSpice: !relaxesSpice && !lessSpicy && /\bspicy|spicier|hot\b/i.test(lower) ? 4 : null,
+    maxSpice: !relaxesSpice && lessSpicy ? 2 : null,
     vegOnly: explicitVegetarian || profile.diet === 'veg' || profile.diet === 'jain',
     excludedAllergens: allergensFrom(text, profile),
     isQuantityEdit: /\b(?:make it|change it to|set it to)\s+(?:\d+|one|two|three|four|five|ten)\b/i.test(lower),
@@ -120,6 +129,32 @@ export function matchesDishQuery(dishName: string, cuisine: string, query: strin
   if (!terms.length) return true
   const searchableText = `${dishName} ${cuisine}`.toLowerCase()
   return terms.every((term) => searchableText.includes(term))
+}
+
+export function matchBrowseSelection(text: string, dishNames: readonly string[]): number[] {
+  const normalized = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const ordinal = normalized.match(/\b(?:first|1st|1|second|2nd|2|third|3rd|3)\b/)
+  const ordinalIndices: Record<string, number> = {
+    first: 0, '1st': 0, '1': 0, second: 1, '2nd': 1, '2': 1, third: 2, '3rd': 2, '3': 2,
+  }
+  const index = ordinal ? ordinalIndices[ordinal[0]] : null
+  if (index !== null && index < dishNames.length) return [index]
+
+  const words = new Set(normalized.split(/\s+/))
+  const scored = dishNames.map((name, candidateIndex) => {
+    const tokens = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').split(/\s+/).filter(Boolean)
+    return {
+      candidateIndex,
+      score: tokens.filter((token) => words.has(token)).length,
+      exact: tokens.length > 0 && tokens.every((token) => words.has(token)),
+    }
+  })
+  const exactMatches = scored.filter(({ exact }) => exact)
+  if (exactMatches.length) return exactMatches.map(({ candidateIndex }) => candidateIndex)
+  const bestScore = Math.max(0, ...scored.map(({ score }) => score))
+  return bestScore ? scored
+    .filter(({ score }) => score === bestScore)
+    .map(({ candidateIndex }) => candidateIndex) : []
 }
 
 export function isYes(text: string): boolean {
